@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 
 from bot import Bot, slot_times
@@ -42,6 +43,7 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(len({p["key"] for p in seed}), 60)
         self.assertEqual(len({p["hook"] for p in seed}), 60)
         for post in seed:
+            self.assertEqual(len(post["story"].split("\n\n")), 3)
             parts = post_parts(post, DEFAULTS, "@example")
             self.assertEqual([method for method, _ in parts], ["sendPhoto"])
             caption = parts[0][1]["caption"]
@@ -51,6 +53,27 @@ class PublicationTest(unittest.TestCase):
         self.store.seed()
         self.assertEqual(self.store.counts(), {"draft": 59, "approved": 1})
         self.assertEqual(self.store.find(1)["revision"], 2)
+
+    def test_seed_refreshes_only_original_drafts(self):
+        seed = json.loads((ROOT / "facts.json").read_text())[:4]
+        previous = "Старая версия истории"
+        for post in seed:
+            post["replaces_story_sha256"] = sha256(previous.encode("utf-8")).hexdigest()
+        with self.store.db:
+            self.store.db.execute("UPDATE posts SET story=? WHERE id BETWEEN 1 AND 4", (previous,))
+            self.store.db.execute("UPDATE posts SET state='approved' WHERE id=2")
+            self.store.db.execute("UPDATE posts SET photo='saved-photo' WHERE id=3")
+            self.store.db.execute("UPDATE posts SET story='Моя правка' WHERE id=4")
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "facts.json"
+            path.write_text(json.dumps(seed, ensure_ascii=False), encoding="utf-8")
+            self.store.seed(path)
+            self.store.seed(path)
+        self.assertEqual(self.store.find(1)["story"], seed[0]["story"])
+        self.assertEqual(self.store.find(1)["revision"], 2)
+        self.assertEqual(self.store.find(2)["story"], previous)
+        self.assertEqual(self.store.find(3)["story"], previous)
+        self.assertEqual(self.store.find(4)["story"], "Моя правка")
 
     def test_authentication_applies_to_messages_and_callbacks(self):
         self.bot.update({"message": {"chat": {"id": 123, "type": "group"}, "from": {"id": 123}, "text": "/start"}})

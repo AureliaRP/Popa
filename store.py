@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 
 from telegram_api import COMMENTS, QUESTION, post_parts
@@ -105,10 +106,25 @@ class Store:
 
     def seed(self, path=ROOT / "facts.json"):
         with self.transaction():
+            settings = self.settings()
             for post in json.loads(path.read_text(encoding="utf-8")):
-                if not self.db.execute("SELECT 1 FROM posts WHERE seed=?", (post["key"],)).fetchone():
-                    post_parts(post, self.settings(), "check")
+                current = self.db.execute("SELECT * FROM posts WHERE seed=?", (post["key"],)).fetchone()
+                if current is None:
+                    post_parts(post, settings, "check")
                     self.insert(post, post["key"])
+                    continue
+                previous = post.get("replaces_story_sha256")
+                if not previous or current["state"] != "draft":
+                    continue
+                if any(current[key] != post[key] for key in ("hook", "tags", "photo", "source")):
+                    continue
+                if sha256(current["story"].encode("utf-8")).hexdigest() != previous:
+                    continue
+                post_parts(post, settings, "check")
+                self.db.execute(
+                    "UPDATE posts SET story=?, revision=revision+1 WHERE id=?",
+                    (post["story"], current["id"]),
+                )
 
     def find(self, post_id):
         return self.db.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone()
